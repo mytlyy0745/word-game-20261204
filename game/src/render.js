@@ -208,12 +208,13 @@ export function createRenderer() {
     messageEl.classList.toggle('message--banked', kind === 'banked');
   }
 
+  // The banner is for level-ups only (state.banner). A banked word used to
+  // echo here too — the same "WORD! +N" three times at once (banner pill +
+  // centre flash + message line) — so the banner stays silent on a bank and
+  // the celebration is the centre flash plus the message line's score detail.
   function drawBanner(state) {
     if (state.banner) {
       setText(bannerEl, state.banner.text);
-      bannerEl.classList.add('show');
-    } else if (state.celebration) {
-      setText(bannerEl, `${state.celebration.word}! +${state.celebration.points}`);
       bannerEl.classList.add('show');
     } else {
       bannerEl.classList.remove('show');
