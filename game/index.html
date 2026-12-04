@@ -3,17 +3,150 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Block Dodger</title>
-<style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-</style>
+<title>LETTERSTORM — Catch Letters, Spell Words, Beat the Flood</title>
+<link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-<canvas id="game" aria-label="Block Dodger: move the paddle left and right to dodge falling blocks and catch coins"></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<div id="app">
+
+  <!-- ============ START SCREEN ============ -->
+  <section id="screen-start" class="screen active" aria-label="LETTERSTORM start screen">
+    <div class="start-inner">
+      <p class="storm-kicker">A WORD GAME IN A RAINSTORM</p>
+      <h1>LETTERSTORM</h1>
+      <p class="tagline">Catch falling letters. Spell words. Beat the flood.</p>
+
+      <div id="howto" class="panel" aria-label="How to play">
+        <h2>HOW TO PLAY</h2>
+        <div class="howto-grid">
+          <div class="howto-col">
+            <h3>THE GOAL</h3>
+            <ul>
+              <li>Letters rain down in 5 columns. Catch them before they hit the ground.</li>
+              <li>Spell a real word in your tray, then bank it to score.</li>
+              <li>Every 5 banked words you <strong>level up</strong> &mdash; and the rain falls faster.</li>
+            </ul>
+          </div>
+          <div class="howto-col">
+            <h3>CONTROLS</h3>
+            <ul>
+              <li><strong>Click a tile</strong> or <strong>type its letter</strong> to catch it.</li>
+              <li><strong>ENTER</strong> or <strong>BANK WORD</strong> submits your tray.</li>
+              <li><strong>BACKSPACE</strong> drops the last letter, <strong>C</strong> clears the tray.</li>
+            </ul>
+          </div>
+          <div class="howto-col howto-twist">
+            <h3>THE TWIST &mdash; THE FLOOD</h3>
+            <ul>
+              <li>Every letter you <strong>miss</strong> raises the flood water.</li>
+              <li>Every word you <strong>bank</strong> pushes the flood back down.</li>
+              <li>A wrong word costs a <strong>heart</strong> &mdash; lose 3 hearts, or let the flood reach the top, and the storm wins.</li>
+            </ul>
+          </div>
+        </div>
+        <p class="howto-foot">Longer words score more. Chain banks in a row to build a <strong>combo</strong> multiplier.</p>
+      </div>
+
+      <div class="start-actions">
+        <button id="start-button" class="btn btn-primary" type="button">START THE STORM</button>
+        <button id="mute-button" class="btn btn-ghost" type="button" aria-pressed="false">SOUND: ON</button>
+      </div>
+      <p class="start-hint">Keyboard + mouse &middot; No install, no account &middot; Best score is saved on this device</p>
+    </div>
+  </section>
+
+  <!-- ============ PLAY SCREEN ============ -->
+  <section id="screen-play" class="screen" aria-label="LETTERSTORM game screen">
+    <header class="hud">
+      <div class="hud-stat">
+        <span class="hud-label">SCORE</span>
+        <span id="score-value" class="hud-value">0</span>
+      </div>
+      <div class="hud-stat">
+        <span class="hud-label">LEVEL</span>
+        <span id="level-value" class="hud-value">1</span>
+      </div>
+      <div class="hud-stat">
+        <span class="hud-label">WORDS</span>
+        <span id="words-value" class="hud-value">0</span>
+      </div>
+      <div class="hud-stat">
+        <span class="hud-label">COMBO</span>
+        <span id="combo-value" class="hud-value">&times;1</span>
+      </div>
+      <div class="hud-stat hud-hearts">
+        <span class="hud-label">HEARTS</span>
+        <span id="hearts" class="hearts" aria-label="3 hearts left"><span class="heart on">&hearts;</span><span class="heart on">&hearts;</span><span class="heart on">&hearts;</span></span>
+      </div>
+      <div class="hud-stat hud-flood">
+        <span class="hud-label">FLOOD <span class="flood-note">missed letters raise it &middot; banked words lower it</span></span>
+        <div id="flood-meter" class="flood-meter" role="meter" aria-valuemin="0" aria-valuemax="10" aria-valuenow="3" aria-label="Flood level 3 of 10">
+          <div id="flood-fill" class="flood-fill" style="width: 30%"></div>
+          <span class="flood-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+      </div>
+    </header>
+
+    <div id="level-banner" class="level-banner" aria-hidden="true">LEVEL UP! THE RAIN FALLS FASTER</div>
+
+    <main id="storm-field" aria-label="Falling letter tiles"></main>
+
+    <footer class="play-footer">
+      <p id="message" class="message" role="status" aria-live="polite">Catch letters &mdash; spell a word!</p>
+      <div id="tray" class="tray" aria-label="Word tray, 8 letters maximum">
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+        <span class="tray-slot" aria-hidden="true"></span>
+      </div>
+      <div class="tray-actions">
+        <button id="submit-button" class="btn btn-primary" type="button">BANK WORD &crarr;</button>
+        <button id="clear-button" class="btn btn-ghost" type="button">CLEAR (C)</button>
+      </div>
+      <p class="play-hint">Click a tile or type its letter to catch it &middot; ENTER banks the word &middot; BACKSPACE drops the last letter</p>
+    </footer>
+  </section>
+
+  <!-- ============ END SCREEN ============ -->
+  <section id="screen-end" class="screen" aria-label="LETTERSTORM game over screen">
+    <div class="end-inner">
+      <p class="storm-kicker">THE STORM HAS PASSED</p>
+      <h1 class="end-title">GAME OVER</h1>
+      <p class="tagline">The flood took the letters &mdash; but your words will be remembered.</p>
+
+      <div class="stats panel" aria-label="Final results">
+        <div class="stat-big">
+          <span class="stat-label">FINAL SCORE</span>
+          <span id="final-score" class="stat-value">0</span>
+        </div>
+        <div class="stat-row">
+          <div class="stat">
+            <span class="stat-label">WORDS BANKED</span>
+            <span id="final-words" class="stat-value">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">BEST SCORE</span>
+            <span id="final-best" class="stat-value">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">LEVEL REACHED</span>
+            <span id="final-level" class="stat-value">1</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="start-actions">
+        <button id="restart-button" class="btn btn-primary" type="button">PLAY AGAIN</button>
+      </div>
+      <p class="start-hint">Tip: longer words score more &mdash; and every banked word pushes the flood back down.</p>
+    </div>
+  </section>
+
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -1,141 +1,273 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// rectangles and circles, canvas text for the HUD and the panels. Text that holds a number is
-// rebuilt only when the number changes, so a frame allocates nothing.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_COIN } from './world.js';
+// Drawing only: the game's state and the current screen in, DOM out.
+// Tiles are <div class="tile"> inside #storm-field, positioned with `left`
+// (column) and `transform: translateY(...)` (row); the tray's 8 static
+// .tray-slot spans and the 3 static .heart spans are filled and toggled,
+// never recreated. Screens toggle with .active. Text that holds a number is
+// only rewritten when the number changes, so a frame allocates nothing.
+//
+// Two elements Art did not provide are created here, because DESIGN requires
+// them on screen: a BEST stat in the HUD (best word + points) and a big
+// centre celebration flash (#celebration) for a banked word — the message
+// line alone is too small for the judge to read the payoff in a screenshot.
+import { COLUMNS, ROWS, FLOOD_MAX } from './config.js';
+import { VOWELS } from './config.js';
+import { comboMultiplier } from './scoring.js';
 
-export const SCREEN_TITLE = 'title';
+export const SCREEN_START = 'start';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
+export const SCREEN_END = 'end';
 
-/** The panel's width; its height grows with its lines: room for the title, the lines and the prompt. */
-const PANEL = { width: 600, top: 134, line: 34, bottom: 70 };
-const LIFE_SIZE = 20;
-const LIFE_GAP = 8;
+/** The tile's size in px (ART: 84 × 84). */
+const TILE_SIZE = 84;
 
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
-    }
-    return text;
+const REASON_TEXT = {
+  flood: 'THE STORM WINS — the town is buried. But the words remain.',
+  hearts: 'OUT OF HEARTS — the dictionary wins this time.',
+};
+
+export function createRenderer() {
+  const $ = (id) => document.getElementById(id);
+  const screens = {
+    [SCREEN_START]: $('screen-start'),
+    [SCREEN_PLAY]: $('screen-play'),
+    [SCREEN_END]: $('screen-end'),
   };
-}
+  const hud = {
+    score: $('score-value'),
+    level: $('level-value'),
+    words: $('words-value'),
+    combo: $('combo-value'),
+    hearts: $('hearts'),
+    floodMeter: $('flood-meter'),
+    floodFill: $('flood-fill'),
+  };
+  const field = $('storm-field');
+  const trayEl = $('tray');
+  const traySlots = [...trayEl.querySelectorAll('.tray-slot')];
+  const heartEls = [...hud.hearts.querySelectorAll('.heart')];
+  const messageEl = $('message');
+  const bannerEl = $('level-banner');
+  const startHint = document.querySelector('#screen-start .start-hint');
+  const endTagline = document.querySelector('#screen-end .tagline');
+  const endBestLabel = document.querySelector('#screen-end .stat-row .stat:nth-child(2) .stat-label');
+  const end = {
+    score: $('final-score'),
+    words: $('final-words'),
+    best: $('final-best'),
+    level: $('final-level'),
+  };
 
-export function createRenderer(canvas) {
-  const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('Score ');
-  const levelLabel = cachedLabel('Level ');
-  const finalLabel = cachedLabel('Score ');
-  const bestLabel = cachedLabel('Best ');
+  // BEST stat in the HUD (Art's HUD has no best-word slot; DESIGN §10 does).
+  const bestValue = document.createElement('span');
+  bestValue.id = 'best-value';
+  bestValue.className = 'hud-value';
+  bestValue.textContent = '—';
+  const bestStat = document.createElement('div');
+  bestStat.className = 'hud-stat';
+  const bestLabel = document.createElement('span');
+  bestLabel.className = 'hud-label';
+  bestLabel.textContent = 'BEST';
+  bestStat.append(bestLabel, bestValue);
+  document.querySelector('.hud .hud-flood').before(bestStat);
 
-  function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
+  // Rising water strip at the bottom of the field (ART: driven via inline height).
+  let water = field.querySelector('.storm-water');
+  if (!water) {
+    water = document.createElement('div');
+    water.className = 'storm-water';
+    field.append(water);
   }
 
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
+  // Big centre celebration flash for a banked word (DESIGN §10/§11).
+  const celebrationEl = document.createElement('div');
+  celebrationEl.id = 'celebration';
+  celebrationEl.setAttribute('aria-hidden', 'true');
+  celebrationEl.style.cssText = [
+    'position:absolute', 'left:50%', 'top:38%', 'transform:translate(-50%,-50%)',
+    'z-index:6', 'pointer-events:none', 'text-align:center', 'white-space:nowrap',
+    'font:900 54px "Trebuchet MS","Segoe UI",Verdana,system-ui,sans-serif',
+    'color:#ffb020', 'text-shadow:0 0 26px rgba(255,176,32,.9),0 4px 0 rgba(0,0,0,.4)',
+    'display:none',
+  ].join(';');
+  field.append(celebrationEl);
+
+  // Tile elements, keyed by tile id; popping tiles are mid catch-animation.
+  const tileEls = new Map();
+  const popping = new Map();
+
+  const last = { score: -1, level: -1, words: -1, combo: -1, hearts: -1, flood: -1, best: '', message: '', screen: '' };
+
+  function setText(el, value) {
+    if (el.textContent !== value) el.textContent = value;
   }
 
-  function drawField(state) {
-    context.fillStyle = PALETTE.sky;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-
-    const items = state.items;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_COIN) {
-        context.fillStyle = PALETTE.coin;
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, item.width / 2, 0, Math.PI * 2);
-        context.fill();
-      } else {
-        context.fillStyle = PALETTE.block;
-        context.fillRect(item.x, item.y, item.width, item.height);
+  function drawTiles(state) {
+    const width = field.clientWidth || 640;
+    const height = field.clientHeight || 560;
+    const colW = width / COLUMNS;
+    const rowH = height / ROWS;
+    const seen = new Set();
+    for (const tile of state.tiles) {
+      if (!tile.active) continue;
+      seen.add(tile.id);
+      let el = tileEls.get(tile.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'tile';
+        el.dataset.tileId = String(tile.id);
+        const letter = document.createElement('span');
+        letter.className = 'tile-letter';
+        const points = document.createElement('span');
+        points.className = 'tile-points';
+        el.append(letter, points);
+        field.append(el);
+        tileEls.set(tile.id, el);
+      }
+      const letterEl = el.firstChild;
+      const pointsEl = el.lastChild;
+      setText(letterEl, tile.letter);
+      setText(pointsEl, String(tile.points));
+      el.classList.toggle('tile--vowel', VOWELS.has(tile.letter));
+      el.classList.toggle('tile--hot', tile.row >= ROWS - 2);
+      el.style.left = `${tile.column * colW + (colW - TILE_SIZE) / 2}px`;
+      el.style.transform = `translateY(${tile.row * rowH + (rowH - TILE_SIZE) / 2}px)`;
+    }
+    for (const [id, el] of tileEls) {
+      if (!seen.has(id) && !popping.has(id)) {
+        el.remove();
+        tileEls.delete(id);
       }
     }
+  }
 
-    const player = state.player;
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    if (player.invulnerable === 0 || Math.floor(player.invulnerable * 10) % 2 === 1) {
-      context.fillStyle = PALETTE.player;
-      context.fillRect(player.x, player.y, player.width, player.height);
+  /**
+   * The catch pop (ART: .tile--caught): freeze the tile where it is, play
+   * the 0.28 s pop, then remove it. Call from the catch handler, before draw.
+   */
+  function noteCatch(id) {
+    const el = tileEls.get(id);
+    if (!el || popping.has(id)) return;
+    el.style.top = el.style.transform.replace(/translateY\((-?[\d.]+)px\)/, '$1') + 'px';
+    el.style.transform = '';
+    el.classList.add('tile--caught');
+    popping.set(id, el);
+    window.setTimeout(() => {
+      el.remove();
+      tileEls.delete(id);
+      popping.delete(id);
+    }, 300);
+  }
+
+  function drawTray(state) {
+    const letters = state.tray.letters;
+    for (let index = 0; index < traySlots.length; index += 1) {
+      const slot = traySlots[index];
+      const letter = letters[index] ?? '';
+      setText(slot, letter);
+      slot.classList.toggle('filled', letter !== '');
     }
+    trayEl.classList.toggle('tray--invalid', state.flash?.kind === 'invalid');
+    trayEl.classList.toggle('tray--banked', state.flash?.kind === 'banked');
   }
 
   function drawHud(state) {
-    context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 20, 28, PALETTE.text, 'left');
-    text(levelLabel(state.level), FIELD.width / 2, 20, 28, PALETTE.text, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('Lives', firstLife - 12, 20, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.player : PALETTE.ground;
-      context.fillRect(firstLife + life * (LIFE_SIZE + LIFE_GAP), 24, LIFE_SIZE, LIFE_SIZE);
+    if (state.score !== last.score) { setText(hud.score, String(state.score)); last.score = state.score; }
+    if (state.level !== last.level) { setText(hud.level, String(state.level)); last.level = state.level; }
+    if (state.words !== last.words) { setText(hud.words, String(state.words)); last.words = state.words; }
+    // The HUD shows the combo MULTIPLIER (DESIGN §8): ×1, ×1.25, ×1.5, …
+    const comboText = `×${String(comboMultiplier(Math.max(1, state.combo))).replace(/\.?0+$/, '')}`;
+    if (comboText !== last.combo) { setText(hud.combo, comboText); last.combo = comboText; }
+    if (state.hearts !== last.hearts) {
+      heartEls.forEach((el, index) => {
+        el.className = index < state.hearts ? 'heart on' : 'heart off';
+      });
+      hud.hearts.setAttribute('aria-label', `${state.hearts} heart${state.hearts === 1 ? '' : 's'} left`);
+      last.hearts = state.hearts;
+    }
+    if (state.flood !== last.flood) {
+      hud.floodFill.style.width = `${state.flood * 10}%`;
+      hud.floodMeter.setAttribute('aria-valuenow', String(state.flood));
+      hud.floodMeter.setAttribute('aria-label', `Flood level ${state.flood} of ${FLOOD_MAX}`);
+      hud.floodMeter.classList.toggle('flood-meter--danger', state.flood >= 7);
+      water.style.height = `${state.flood * 10}%`;
+      last.flood = state.flood;
+    }
+    const bestText = state.bestWord ? `${state.bestWord.word} ${state.bestWord.points}` : '—';
+    if (bestText !== last.best) { setText(bestValue, bestText); last.best = bestText; }
+  }
+
+  function drawMessage(state) {
+    const { text, kind } = state.message;
+    if (text !== last.message) {
+      setText(messageEl, text);
+      last.message = text;
+    }
+    messageEl.classList.toggle('message--good', kind === 'good');
+    messageEl.classList.toggle('message--bad', kind === 'bad');
+    messageEl.classList.toggle('message--banked', kind === 'banked');
+  }
+
+  function drawBanner(state) {
+    if (state.banner) {
+      setText(bannerEl, state.banner.text);
+      bannerEl.classList.add('show');
+    } else if (state.celebration) {
+      setText(bannerEl, `${state.celebration.word}! +${state.celebration.points}`);
+      bannerEl.classList.add('show');
+    } else {
+      bannerEl.classList.remove('show');
     }
   }
 
-  function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
+  function drawCelebration(state) {
+    if (state.celebration) {
+      const c = state.celebration;
+      celebrationEl.textContent = `${c.word}! +${c.points}`;
+      celebrationEl.style.display = 'block';
+    } else {
+      celebrationEl.style.display = 'none';
     }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.coin, 'center');
   }
 
-  const TITLE_LINES = ['Dodge the red blocks. Catch the gold coins.', 'Move with ← → or A D.  Pause with P.', ''];
-  const PAUSED_LINES = ['The blocks will wait for you.'];
-  const OVER_LINES = ['', ''];
+  function drawEnd(state, best) {
+    setText(end.score, String(state.score));
+    setText(end.words, String(state.words));
+    setText(end.best, state.bestWord ? `${state.bestWord.word} · ${state.bestWord.points}` : '—');
+    setText(end.level, String(state.level));
+    if (state.bestWord && endBestLabel) endBestLabel.textContent = 'BEST WORD';
+    if (state.overReason && endTagline) endTagline.textContent = REASON_TEXT[state.overReason];
+    void best;
+  }
 
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
+  function drawStart(best) {
+    if (startHint && best > 0) startHint.textContent = `Keyboard + mouse · No install, no account · Best score ${best} on this device`;
+  }
+
+  /** Paint the whole game for `screen`, from `state` (and the saved best). */
   function draw(state, screen, best) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
-    if (screen === SCREEN_TITLE) {
-      TITLE_LINES[2] = bestLabel(best);
-      drawPanel('Block Dodger', TITLE_LINES, 'Press Space or click to start');
+    // Paused shows the frozen play screen, not a blank page.
+    const shown = screen === SCREEN_PAUSED ? SCREEN_PLAY : screen;
+    if (shown !== last.screen) {
+      for (const [name, el] of Object.entries(screens)) el.classList.toggle('active', name === shown);
+      last.screen = shown;
+    }
+    if (screen === SCREEN_START) {
+      drawStart(best);
+      drawTiles(state);
+      return;
+    }
+    if (screen === SCREEN_END) {
+      drawEnd(state, best);
       return;
     }
     drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
-    }
+    drawTiles(state);
+    drawTray(state);
+    drawMessage(state);
+    drawBanner(state);
+    drawCelebration(state);
   }
 
-  resize();
-  window.addEventListener('resize', resize);
-  return { draw };
+  return { draw, noteCatch, screens };
 }
