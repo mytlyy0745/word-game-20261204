@@ -58,6 +58,26 @@ export function createRenderer() {
     level: $('final-level'),
   };
 
+  // Flood meter on the end screen (DESIGN §11): the loss is a flood loss,
+  // so the final screen shows the flood full. Created here — index.html
+  // has no end-screen flood slot — reusing Art's .flood-meter styling for
+  // the bar and the CSS variables for colours.
+  const endFlood = document.createElement('div');
+  endFlood.style.cssText = 'margin-top:18px;width:100%;text-align:left;';
+  const endFloodLabel = document.createElement('div');
+  endFloodLabel.style.cssText = 'font-size:17px;font-weight:800;letter-spacing:3px;color:var(--ink-dim);margin-bottom:6px;';
+  const endFloodMeter = document.createElement('div');
+  endFloodMeter.className = 'flood-meter';
+  endFloodMeter.setAttribute('role', 'meter');
+  endFloodMeter.setAttribute('aria-valuemin', '0');
+  endFloodMeter.setAttribute('aria-valuemax', String(FLOOD_MAX));
+  endFloodMeter.style.marginTop = '0';
+  const endFloodFill = document.createElement('div');
+  endFloodFill.style.cssText = 'height:100%;width:0%;background:linear-gradient(180deg,var(--water),var(--water-dk));border-radius:10px;';
+  endFloodMeter.append(endFloodFill);
+  endFlood.append(endFloodLabel, endFloodMeter);
+  document.querySelector('#screen-end .stats')?.after(endFlood);
+
   // BEST stat in the HUD (Art's HUD has no best-word slot; DESIGN §10 does).
   const bestValue = document.createElement('span');
   bestValue.id = 'best-value';
@@ -234,10 +254,22 @@ export function createRenderer() {
   function drawEnd(state, best) {
     setText(end.score, String(state.score));
     setText(end.words, String(state.words));
-    setText(end.best, state.bestWord ? `${state.bestWord.word} · ${state.bestWord.points}` : '—');
+    const bestText = state.bestWord ? `${state.bestWord.word} · ${state.bestWord.points}` : '—';
+    setText(end.best, bestText);
+    // A long best word ("SOUND · 33") wraps at the 40 px stat size; shrink
+    // it so the word + points stay on one line in its column.
+    end.best.style.fontSize = bestText.length > 8 ? '32px' : '';
     setText(end.level, String(state.level));
     if (state.bestWord && endBestLabel) endBestLabel.textContent = 'BEST WORD';
     if (state.overReason && endTagline) endTagline.textContent = REASON_TEXT[state.overReason];
+    // The flood meter, full on a flood loss (DESIGN §11).
+    const floodText = state.overReason === 'flood'
+      ? `FLOOD ${state.flood}/${FLOOD_MAX} — THE STORM WINS`
+      : `FLOOD ${state.flood}/${FLOOD_MAX}`;
+    setText(endFloodLabel, floodText);
+    endFloodFill.style.width = `${state.flood * 10}%`;
+    endFloodMeter.setAttribute('aria-valuenow', String(state.flood));
+    endFloodMeter.setAttribute('aria-label', `Flood level ${state.flood} of ${FLOOD_MAX}`);
     void best;
   }
 

@@ -7,27 +7,35 @@
 //
 // Staging (DESIGN §11):
 //   start — title screen, a few tiles falling behind it.
-//   play  — CAT banked (score 5), then R-A-I caught with N falling: tray
-//           spells a word in progress, flood 3 (D, O, G landed), score 5.
-//   word  — the play scene, then N caught and RAIN banked: "RAIN! +8",
-//           combo ×1.25, flood down to 2, tray empty, tiles still falling.
-//   end   — words banked with defence, then the autopilot stops catching
-//           and the flood buries the town: the flood-loss end screen.
-import { STEP, ROWS } from './config.js';
+//   play  — CAT banked (score 5), then STORM caught and held in the tray
+//           with 5 tiles falling across all 5 columns, flood 3, score 5.
+//   word  — the play scene, then STORM banked: "STORM! +15", combo ×1.25,
+//           flood down to 2, tray empty, tiles still falling.
+//   end   — 12 words banked with defence (212 points, level 3), then the
+//           autopilot stops catching and the flood buries the town.
+import { COLUMNS, STEP, ROWS } from './config.js';
 import { SCREEN_END, SCREEN_PLAY, SCREEN_START } from './render.js';
 
 const START_SECONDS = 5;
-const PLAY_STOP_SECONDS = 25.5;
 const END_LIMIT_SECONDS = 600;
+/** Budget per word while the end-scene autopilot banks: a specific letter
+ * takes ~20-80 s to spawn after onboarding, so 25 s starved it (the old
+ * run banked only 5 words, then failed 20 targets in a row). */
+const END_BANK_SECONDS = 240;
+/** Budget for building STORM in the play scene (M is a rare spawn). */
+const PLAY_BUILD_SECONDS = 300;
+/** The play scene's fill phase scans this long for a dense frame. */
+const PLAY_FILL_SECONDS = 300;
 
-/** Words the end-scene autopilot banks, in order, before it gives up. */
+/** Words the end-scene autopilot banks, in order, before it gives up.
+ * All are in words.js and use common letters only, so every one banks
+ * inside its budget on seed 1: 12 words, 212 points, level 3. */
 const END_TARGETS = [
-  'CAT', 'DOG', 'SUN', 'RAIN', 'MOON', 'TIME', 'FIRE', 'WIND', 'GAME', 'WORD',
-  'PLAY', 'KING', 'BEAR', 'WOLF', 'FROG', 'TREE', 'ROCK', 'SAND', 'COLD',
-  'DARK', 'BLUE', 'RED', 'FAST', 'JUMP', 'SING', 'LIGHT', 'STORM', 'POWER',
-  'FLAME', 'RIVER', 'MAGIC', 'HAPPY', 'EAGLE', 'WHALE', 'PEACH', 'TOWER',
-  'FOREST', 'ORANGE', 'CANDY', 'CHEESE', 'KINGDOM', 'QUIZ', 'JAZZ',
+  'CAT', 'DOG', 'SUN', 'RAIN', 'SAND', 'LAND', 'STAR', 'TONE', 'STONE',
+  'ALONE', 'SOUND', 'TRAIL',
 ];
+/** How many words the end run banks before it gives up and drowns. */
+const END_BANK_CAP = 12;
 
 /** One autopilot step: catch the next letter of `target`; on defence, also
  * catch any tile about to land (and drop it straight back out) so the flood
@@ -62,15 +70,16 @@ function runFor(game, seconds, target, defend, harmless = false) {
 
 /**
  * Bank `target` with the autopilot (defence optional). False when the word
- * could not be banked in `maxSeconds` (tray cleared) or the game ended.
+ * could not be banked in `maxSeconds` (tray cleared), the bank was not a
+ * valid word, or the game ended.
  */
 function bankTarget(game, target, defend, maxSeconds) {
   const start = game.state.elapsed;
   while (game.state.elapsed - start < maxSeconds) {
     if (game.state.over) return false;
     if (game.state.tray.word() === target) {
-      game.submit();
-      return !game.state.over;
+      const result = game.submit();
+      return result.status === 'valid' && !game.state.over;
     }
     autopilotStep(game, target, defend);
     game.step(STEP, false);
@@ -79,50 +88,61 @@ function bankTarget(game, target, defend, maxSeconds) {
   return false;
 }
 
-/** The play scene: CAT banked, then R-A-I in the tray with N falling. */
+/** The play scene: CAT banked, then STORM caught and held in the tray with
+ * a dense field — 5 tiles across all 5 columns, none clipped at the ground
+ * line — flood 3, score 5. */
 function stagePlay(game) {
   bankTarget(game, 'CAT', false, 20);
-  // Hold S, U, N (catch them so they cannot land), clear them, then build RAIN.
-  let phase = 'hold';
-  const start = game.state.elapsed;
-  while (game.state.elapsed - start < 20) {
+  // Build STORM with defence (the flood stays down while M, a rare spawn, arrives).
+  const buildStart = game.state.elapsed;
+  while (game.state.elapsed - buildStart < PLAY_BUILD_SECONDS) {
     if (game.state.over) break;
-    if (game.state.tray.word() === 'RAI') break;
-    if (phase === 'hold') {
-      game.catchLetter('S');
-      game.catchLetter('U');
-      game.catchLetter('N');
-      if (game.state.tray.word() === 'SUN') {
-        game.clearTray();
-        phase = 'build';
-      }
-    } else {
-      autopilotStep(game, 'RAIN', false);
-    }
+    if (game.state.tray.word() === 'STORM') break;
+    autopilotStep(game, 'STORM', true);
     game.step(STEP, false);
   }
-  // Let the field fill: N and fresh random tiles fall to mid-field.
-  while (game.state.elapsed < PLAY_STOP_SECONDS && !game.state.over) game.step(STEP, false);
-  game.state.message = { text: 'Catch letters — spell a word!', kind: 'info' };
+  // Fill the field: let tiles land until the flood reads 3, then defend only
+  // the last row (about to land) so the flood holds at 3 while the field
+  // refills. Stop at the first frame with 5+ tiles across all 5 columns and
+  // none at row 7 — a tile at the ground line is clipped by the field edge
+  // and reads as a glitch at thumbnail size. At level 1 at most ~5 tiles
+  // can be falling at once, so 5 tiles is the dense frame.
+  const fillStart = game.state.elapsed;
+  while (game.state.elapsed - fillStart < PLAY_FILL_SECONDS && !game.state.over) {
+    if (game.state.flood >= 3) {
+      for (const tile of game.state.tiles) {
+        if (!tile.active || tile.row < ROWS - 1) continue;
+        if (game.state.tray.isFull()) continue;
+        if (game.catchTile(tile.id) === 'caught') game.removeLast();
+      }
+    }
+    game.step(STEP, false);
+    const state = game.state;
+    if (state.tray.word() !== 'STORM') break;
+    const active = state.tiles.filter((tile) => tile.active);
+    const columns = new Set(active.map((tile) => tile.column));
+    const lowest = active.reduce((max, tile) => Math.max(max, tile.row), -1);
+    if (state.flood === 3 && state.score === 5 && state.words === 1
+      && active.length >= 5 && columns.size === COLUMNS && lowest <= ROWS - 2) break;
+  }
+  game.state.message = { text: 'STORM is ready — bank it!', kind: 'info' };
 }
 
-/** The word scene: the play scene, then N caught and RAIN banked. */
+/** The word scene: the play scene, then STORM banked: "STORM! +15",
+ * combo ×1.25, flood down to 2, tray empty, tiles still falling. */
 function stageWord(game) {
   stagePlay(game);
-  if (!game.state.over) {
-    game.catchLetter('N');
-    game.submit();
-  }
+  if (!game.state.over) game.submit();
 }
 
 /** The end scene: bank words with defence, then stop catching and drown.
- * Each target gets 25 s — a letter drought (a rare letter not spawning)
- * moves on to the next word instead of stalling the scene. */
+ * Each target gets END_BANK_SECONDS — a letter drought (a rare letter not
+ * spawning) moves on to the next word instead of stalling the scene. */
 function stageEnd(game) {
   let banked = 0;
   for (const target of END_TARGETS) {
-    if (game.state.over || banked >= 8) break;
-    if (bankTarget(game, target, true, 25)) banked += 1;
+    if (game.state.over || banked >= END_BANK_CAP) break;
+    if (bankTarget(game, target, true, END_BANK_SECONDS)) banked += 1;
   }
   runFor(game, END_LIMIT_SECONDS, null, false);
 }
